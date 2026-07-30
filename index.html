@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Control IA para micro:bit</title>
+  <meta name="description" content="Control educativo de un robot Wukong con gestos, Teachable Machine y Bluetooth UART.">
+  <style>
+    :root{--blue:#1464e8;--navy:#172033;--cyan:#19b7ca;--soft:#eff7fc;--card:#fff;--red:#e23c35;--green:#11ad7b}
+    *{box-sizing:border-box}body{margin:0;font-family:Inter,Arial,sans-serif;color:var(--navy);background:linear-gradient(120deg,#f7fbff 55%,#dff7ff)}
+    main{max-width:1420px;margin:auto;padding:38px 5vw}.eyebrow{color:var(--blue);font-weight:800;letter-spacing:.15em;text-transform:uppercase}
+    h1{font-size:clamp(2.6rem,5vw,5rem);margin:.2em 0 .55em;letter-spacing:-.05em}.layout{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(320px,.8fr);gap:28px}
+    .camera{background:#17284b;border-radius:28px;overflow:hidden;min-height:650px;display:flex;flex-direction:column}.stage{flex:1;display:grid;place-items:center;background:#0d1628;color:#dce8ff;text-align:center;padding:30px}.stage canvas{width:100%;height:100%;object-fit:cover}
+    .actions{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:20px}button{border:0;border-radius:18px;padding:20px;font-size:1.05rem;font-weight:800;cursor:pointer}.primary{background:#2258af;color:white}.secondary{background:#dcedf4;color:#07566e}.danger{width:100%;background:linear-gradient(90deg,#ff5b4f,#d93431);color:#fff;margin-top:18px}
+    aside{display:flex;flex-direction:column;gap:16px}.pills{display:flex;gap:10px;justify-content:flex-end}.pill{border:1px solid #9ee4cf;border-radius:99px;padding:8px 15px;background:#effff8;font-weight:700}.pill::before{content:'●';color:#aaa;margin-right:7px}.pill.on::before{color:var(--green)}
+    .card{background:rgba(255,255,255,.94);border:1px solid #d8e2ec;border-radius:24px;padding:24px;box-shadow:0 15px 30px #23415d12}.label{font-size:.82rem;font-weight:900;letter-spacing:.14em;color:#647087}.status{font-size:1.15rem;font-weight:750;line-height:1.45}.order{font-size:2.8rem;font-weight:900;color:var(--blue);margin-top:10px}
+    .row{margin:18px 0}.rowhead{display:flex;justify-content:space-between;font-weight:750;margin-bottom:8px}progress{width:100%;height:12px;accent-color:var(--blue)}.hint{font-size:.85rem;color:#6c788b}.footer{display:flex;justify-content:space-between;gap:20px;margin-top:24px;color:#667387;font-size:.9rem}
+    @media(max-width:850px){main{padding:24px 16px}.layout{grid-template-columns:1fr}.camera{min-height:520px}.actions{grid-template-columns:1fr}.pills{justify-content:flex-start}.footer{flex-direction:column}}
+  </style>
+</head>
+<body>
+<main>
+  <div class="eyebrow">Robótica educativa · Wukong</div>
+  <h1>Control IA para micro:bit</h1>
+  <section class="layout">
+    <div class="camera">
+      <div id="stage" class="stage"><div><strong>Reconocimiento de gestos</strong><br>Inicia la cámara para cargar el modelo.</div></div>
+      <div class="actions"><button id="cameraButton" class="primary">1. Iniciar cámara</button><button id="bluetoothButton" class="secondary">2. Conectar micro:bit</button></div>
+    </div>
+    <aside>
+      <div class="pills"><span id="camPill" class="pill">Cámara</span><span id="btPill" class="pill">micro:bit</span></div>
+      <div class="card"><div class="label">ESTADO DEL SISTEMA</div><p id="status" class="status">Inicia la cámara.</p></div>
+      <div class="card"><div class="label">ORDEN ACTIVA</div><div id="order" class="order">—</div></div>
+      <div class="card"><h2>Reconocimiento en vivo</h2>
+        <div class="row"><div class="rowhead"><span>Arriba</span><span id="ArribaValue">0%</span></div><progress id="ArribaBar" max="1" value="0"></progress></div>
+        <div class="row"><div class="rowhead"><span>Abajo</span><span id="AbajoValue">0%</span></div><progress id="AbajoBar" max="1" value="0"></progress></div>
+        <div class="row"><div class="rowhead"><span>Parar</span><span id="PararValue">0%</span></div><progress id="PararBar" max="1" value="0"></progress></div>
+        <p class="hint">La orden se envía al superar 85% durante cuatro lecturas.</p>
+      </div>
+      <button id="stopButton" class="danger">■ PARADA DE EMERGENCIA</button>
+    </aside>
+  </section>
+  <div class="footer"><span>Modelo: gLhuB1Hby</span><span>Chrome o Edge · Bluetooth activado · conexión segura</span></div>
+</main>
+<script>
+const MODEL_URL='https://teachablemachine.withgoogle.com/models/gLhuB1Hby/';
+const UART_SERVICE='6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const UART_RX='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const labels=['Arriba','Abajo','Parar'];
+let model,webcam,rx,device,running=false,lastCandidate='',stable=0,lastSent='',writing=false,queued=null;
+const $=id=>document.getElementById(id);const setStatus=t=>$('status').textContent=t;
+function loadScript(src){return new Promise((ok,fail)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=fail;document.head.appendChild(s)})}
+async function startCamera(){if(running)return;$('cameraButton').disabled=true;$('cameraButton').textContent='Cargando…';setStatus('Cargando el modelo…');try{await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');await loadScript('https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.5/dist/teachablemachine-image.min.js');model=await tmImage.load(MODEL_URL+'model.json',MODEL_URL+'metadata.json');webcam=new tmImage.Webcam(420,420,true);await webcam.setup();await webcam.play();$('stage').replaceChildren(webcam.canvas);running=true;$('camPill').classList.add('on');$('cameraButton').textContent='Cámara activa';setStatus('Cámara activa. Ahora conecta la micro:bit.');predict()}catch(e){console.error(e);$('cameraButton').disabled=false;$('cameraButton').textContent='1. Iniciar cámara';setStatus('No fue posible abrir la cámara. Revisa el permiso del navegador.')}}
+async function predict(){if(!running)return;webcam.update();const result=await model.predict(webcam.canvas);const values={Arriba:0,Abajo:0,Parar:0};result.forEach(p=>{if(p.className in values)values[p.className]=p.probability});labels.forEach(l=>{$(l+'Value').textContent=Math.round(values[l]*100)+'%';$(l+'Bar').value=values[l]});const winner=[...labels].sort((a,b)=>values[b]-values[a])[0];if(values[winner]>=.85){if(lastCandidate===winner)stable++;else{lastCandidate=winner;stable=1}if(stable>=4)await send(winner)}else{lastCandidate='';stable=0}requestAnimationFrame(predict)}
+async function connectBluetooth(){if(!navigator.bluetooth){setStatus('Usa Chrome o Edge en un equipo compatible con Bluetooth.');return}setStatus('Selecciona tu micro:bit en la ventana del navegador…');try{device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'BBC micro:bit'}],optionalServices:[UART_SERVICE]});device.addEventListener('gattserverdisconnected',()=>{rx=null;lastSent='';$('btPill').classList.remove('on');$('bluetoothButton').disabled=false;$('bluetoothButton').textContent='2. Conectar micro:bit';$('order').textContent='—';setStatus('Micro:bit desconectada.')});const server=await device.gatt.connect();const service=await server.getPrimaryService(UART_SERVICE);rx=await service.getCharacteristic(UART_RX);$('btPill').classList.add('on');$('bluetoothButton').disabled=true;$('bluetoothButton').textContent='micro:bit conectada';setStatus('Micro:bit conectada. Muestra un gesto.')}catch(e){console.error(e);setStatus('No se conectó. Verifica que la micro:bit esté encendida y esperando Bluetooth.')}}
+async function send(command,force=false){if(!rx||(!force&&lastSent===command))return;if(writing){queued={command,force};return}writing=true;try{const data=new TextEncoder().encode(command+',');if(typeof rx.writeValueWithoutResponse==='function')await rx.writeValueWithoutResponse(data);else if(typeof rx.writeValueWithResponse==='function')await rx.writeValueWithResponse(data);else await rx.writeValue(data);lastSent=command;$('order').textContent=command;setStatus('Orden enviada: '+command)}catch(e){console.error(e);setStatus('Error al enviar UART: '+(e.name||'desconocido'))}finally{writing=false;if(queued){const next=queued;queued=null;send(next.command,next.force)}}}
+$('cameraButton').addEventListener('click',startCamera);$('bluetoothButton').addEventListener('click',connectBluetooth);$('stopButton').addEventListener('click',()=>send('Parar',true));
+</script>
+</body>
+</html>
